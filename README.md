@@ -35,7 +35,7 @@ The API is available at `http://localhost:4000/api`. Vite proxies `/api` and `/u
 
 The production setup keeps the React/Vite client on Vercel and the persistent Express/Socket.IO API on Render. The root [`vercel.json`](./vercel.json) builds the client, proxies `/api` and `/uploads` to Render, and routes client-side pages to the SPA entry point. The root [`render.yaml`](./render.yaml) describes the API service and a persistent disk for uploaded media.
 
-1. Push the repository to GitHub and import it into Vercel with the repository root as the project root. Vercel reads the build and output settings from `vercel.json`.
+1. Push the repository to GitHub and import the `client` directory as the Vercel project root. Vercel reads the client build and routing settings from the root `vercel.json`.
 2. Deploy the Render Blueprint from the same GitHub repository using `render.yaml`. The API uses a paid `0.5c-512mb` service and a 1 GB persistent disk; review Render's current pricing before confirming service creation.
 3. During Render setup, enter `MONGODB_URI` and `MONGODB_DB_NAME` from your private `server/.env` in Render's environment-variable prompts. Do not put these values in Git or Vercel. Render generates both JWT secrets. Set `CLIENT_ORIGIN` to the exact HTTPS origin assigned to the Vercel project (no trailing slash), then deploy/redeploy the API.
 4. The Vercel rewrites and `client/.env.example` expect the API at `https://pixora-api-pkumark027.onrender.com`. If Render assigns a different service URL, update the API destination in both `/api` and `/uploads` rewrites in `vercel.json`, and set the Vercel environment variable `VITE_SOCKET_URL` to that API origin.
