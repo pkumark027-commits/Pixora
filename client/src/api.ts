@@ -40,10 +40,21 @@ api.interceptors.response.use(undefined, async (error: unknown) => {
   }
 });
 
+function responseMessage(payload: unknown): string | undefined {
+  if (typeof payload === "string") return payload;
+  if (!payload || typeof payload !== "object") return undefined;
+
+  const response = payload as { error?: unknown; message?: unknown };
+  if (typeof response.error === "string") return response.error;
+  const nestedMessage = responseMessage(response.error);
+  if (nestedMessage) return nestedMessage;
+  return typeof response.message === "string" ? response.message : undefined;
+}
+
 export function errorMessage(error: unknown) {
-  if (axios.isAxiosError<{ error?: string }>(error)) {
+  if (axios.isAxiosError(error)) {
     if (!error.response) return "Pixora couldn’t reach its API. Please check that the server is running.";
-    return error.response.data?.error ?? "We couldn't complete that request. Please try again.";
+    return responseMessage(error.response.data) ?? "We couldn't complete that request. Please try again.";
   }
   return "Something went wrong. Please try again.";
 }
