@@ -33,15 +33,15 @@ The API is available at `http://localhost:4000/api`. Vite proxies `/api` and `/u
 
 ## Deploy to Vercel and Render
 
-The production setup keeps the React/Vite client on Vercel and the persistent Express/Socket.IO API on Render. The root [`vercel.json`](./vercel.json) builds the client, proxies `/api` and `/uploads` to Render, and routes client-side pages to the SPA entry point. The root [`render.yaml`](./render.yaml) describes the API service and a persistent disk for uploaded media.
+The deployment uses the React/Vite client on Vercel and the Express/Socket.IO API on Render. The root [`vercel.json`](./vercel.json) builds the client, proxies `/api` and `/uploads` to Render, and routes client-side pages to the SPA entry point. The root [`render.yaml`](./render.yaml) configures the API on Render's free web-service plan.
 
 1. Push the repository to GitHub and import the `client` directory as the Vercel project root. Vercel reads the client build and routing settings from the root `vercel.json`.
-2. Deploy the Render Blueprint from the same GitHub repository using `render.yaml`. The API uses a paid `0.5c-512mb` service and a 1 GB persistent disk; review Render's current pricing before confirming service creation.
+2. Deploy the Render Blueprint from the same GitHub repository using `render.yaml`. This uses Render's free web-service plan, which can sleep when idle and has an ephemeral filesystem.
 3. During Render setup, enter `MONGODB_URI` and `MONGODB_DB_NAME` from your private `server/.env` in Render's environment-variable prompts. Do not put these values in Git or Vercel. Render generates both JWT secrets. Set `CLIENT_ORIGIN` to the exact HTTPS origin assigned to the Vercel project (no trailing slash), then deploy/redeploy the API.
 4. The Vercel rewrites and `client/.env.example` expect the API at `https://pixora-api-pkumark027.onrender.com`. If Render assigns a different service URL, update the API destination in both `/api` and `/uploads` rewrites in `vercel.json`, and set the Vercel environment variable `VITE_SOCKET_URL` to that API origin.
 5. If you set or change `VITE_SOCKET_URL` in Vercel, redeploy the client; Vite embeds this non-secret URL at build time. Confirm the API responds at `/api/health`, then test sign-in, refresh, realtime messaging, and media upload through the deployed client.
 
-The API and uploads use same-origin Vercel rewrites so the HTTP-only refresh cookie remains scoped to the client origin; Socket.IO connects directly to Render. Production preview domains are not automatically allowed by the API: set `CLIENT_ORIGIN` to the exact production Vercel origin. Never paste secrets into chat or commit them. No demo accounts or seed data are created by deployment.
+The API and uploads use same-origin Vercel rewrites so the HTTP-only refresh cookie remains scoped to the client origin; Socket.IO connects directly to Render. Because Render Free has no persistent disk, uploaded media stored on the server filesystem can disappear after a restart or redeploy; MongoDB-backed account and application records remain persistent. Production preview domains are not automatically allowed by the API: set `CLIENT_ORIGIN` to the exact production Vercel origin. Never paste secrets into chat or commit them. No demo accounts or seed data are created by deployment.
 
 The implemented route contract is documented in [`docs/openapi.yaml`](./docs/openapi.yaml).
 
