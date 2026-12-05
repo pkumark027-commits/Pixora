@@ -1,0 +1,401 @@
+openapi: 3.1.0
+info:
+  title: Pixora API
+  version: 1.0.0
+  description: Beta API for accounts, profiles, posts, stories, reels, messaging, and human-reviewed text moderation.
+servers:
+  - url: http://localhost:4000/api
+security:
+  - bearerAuth: []
+paths:
+  /health:
+    get:
+      security: []
+      summary: Check API health
+      responses:
+        "200":
+          description: API is available
+  /auth/register:
+    post:
+      security: []
+      summary: Create an account and start a session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, email, password, name]
+              properties:
+                username: { type: string, minLength: 3, maxLength: 24 }
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8, maxLength: 72 }
+                name: { type: string, maxLength: 60 }
+      responses:
+        "201": { description: Account created; sets an HTTP-only refresh cookie }
+        "400": { description: Invalid input }
+        "409": { description: Username or email is already in use }
+  /auth/login:
+    post:
+      security: []
+      summary: Sign in and start a session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [identifier, password]
+              properties:
+                identifier: { type: string, description: Email address or username }
+                password: { type: string }
+      responses:
+        "200": { description: Signed in; sets an HTTP-only refresh cookie }
+        "401": { description: Invalid credentials }
+  /auth/login-history:
+    get:
+      summary: List the current user's 50 most recent successful sign-ins
+      responses:
+        "200": { description: Login records including the account ID and sign-in time }
+        "401": { description: Authentication required }
+  /auth/refresh:
+    post:
+      security: []
+      summary: Rotate the refresh cookie and issue a new access token
+      responses:
+        "200": { description: Session refreshed }
+        "401": { description: Session is missing, expired, or revoked }
+  /auth/logout:
+    post:
+      security: []
+      summary: Revoke the current refresh session
+      responses:
+        "204": { description: Session ended }
+  /auth/me:
+    get:
+      summary: Get the signed-in user
+      responses:
+        "200": { description: Current user profile }
+        "401": { description: Authentication required }
+  /auth/account:
+    delete:
+      summary: Delete the signed-in account and owned content
+      responses:
+        "204": { description: Account and owned content deleted }
+  /users/me:
+    patch:
+      summary: Update profile and account visibility
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, maxLength: 60 }
+                bio: { type: string, maxLength: 160 }
+                website: { type: string, maxLength: 200 }
+                isPrivate: { type: boolean }
+      responses:
+        "200": { description: Updated user profile }
+  /users/suggested:
+    get:
+      summary: List accounts not yet followed
+      responses:
+        "200": { description: Suggested profiles }
+  /users/follow-requests:
+    get:
+      summary: List pending requests for the current user
+      responses:
+        "200": { description: Pending follow requests }
+  /users/follow-requests/{id}:
+    post:
+      summary: Accept or decline a follow request
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: { type: string, enum: [accept, decline] }
+      responses:
+        "200": { description: Request handled }
+        "404": { description: Request not found }
+  /users/{username}:
+    get:
+      summary: Get profile and visible posts
+      parameters:
+        - in: path
+          name: username
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Profile, counts, follow status, and visible posts }
+        "404": { description: Profile not found }
+  /users/{username}/{list}:
+    get:
+      summary: List a profile's followers or following accounts
+      parameters:
+        - in: path
+          name: username
+          required: true
+          schema: { type: string }
+        - in: path
+          name: list
+          required: true
+          schema: { type: string, enum: [followers, following] }
+      responses:
+        "200": { description: Matching account list }
+        "403": { description: The profile is private and the viewer is not an approved follower }
+        "404": { description: Profile not found or blocked }
+  /users/{id}/follow:
+    post:
+      summary: Follow, request access, or unfollow an account
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Follow relationship removed }
+        "201": { description: Follow accepted or pending }
+  /posts:
+    get:
+      summary: Get a paginated feed
+      parameters:
+        - in: query
+          name: mode
+          schema: { type: string, enum: [following, discover] }
+        - in: query
+          name: cursor
+          schema: { type: string }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 30 }
+      responses:
+        "200": { description: Posts and next cursor }
+    post:
+      summary: Publish an image post
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [image]
+              properties:
+                image: { type: string, format: binary }
+                caption: { type: string, maxLength: 2200 }
+      responses:
+        "201": { description: Post created; flagged captions are held for administrator review and returned with pendingReview true }
+  /posts/{id}:
+    patch:
+      summary: Update an owned post caption
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [caption]
+              properties:
+                caption: { type: string, maxLength: 2200 }
+      responses:
+        "200": { description: Post updated or held for administrator review }
+        "404": { description: Post not found or not owned by the current user }
+    delete:
+      summary: Delete an owned post and its uploaded media
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        "204": { description: Post deleted }
+        "404": { description: Post not found or not owned by the current user }
+  /posts/{id}/like:
+    post:
+      summary: Toggle the current user's like on a post
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Like state }
+  /posts/{id}/comments:
+    get:
+      summary: List comments
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Comments }
+    post:
+      summary: Add a comment
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text: { type: string, minLength: 1, maxLength: 1000 }
+      responses:
+        "201": { description: Comment created; flagged text is held for administrator review and returned with pendingReview true }
+  /stories:
+    get:
+      summary: List visible, unexpired stories
+      responses:
+        "200": { description: Stories visible to the current user }
+    post:
+      summary: Publish an image or video story
+      description: Text captions flagged as harassment or hate are held for administrator review.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [media]
+              properties:
+                media: { type: string, format: binary }
+                caption: { type: string, maxLength: 500 }
+                audience: { type: string, enum: [followers, public] }
+      responses:
+        "201": { description: Story created or held with pendingReview true }
+  /stories/{id}/reaction:
+    post:
+      summary: React to or reply to a story
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        "201": { description: Reaction created or text held for administrator review }
+  /reels:
+    get:
+      summary: List visible reels for the current user
+      responses:
+        "200": { description: Reels visible to the current user }
+    post:
+      summary: Publish a video reel
+      description: Text captions flagged as harassment or hate are held for administrator review.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [video]
+              properties:
+                video: { type: string, format: binary }
+                caption: { type: string, maxLength: 2200 }
+      responses:
+        "201": { description: Reel created or held with pendingReview true }
+  /reels/{id}:
+    patch:
+      summary: Update an owned reel caption
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [caption]
+              properties:
+                caption: { type: string, maxLength: 2200 }
+      responses:
+        "200": { description: Reel updated or held for administrator review }
+        "404": { description: Reel not found or not owned by the current user }
+    delete:
+      summary: Delete an owned reel and its uploaded media
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        "204": { description: Reel deleted }
+        "404": { description: Reel not found or not owned by the current user }
+  /conversations/{id}/messages:
+    post:
+      summary: Send a direct message
+      description: Text is checked by OpenAI Moderation; flagged messages are withheld from the recipient until administrator review.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        "201": { description: Message created or held with pendingReview true }
+        "503": { description: Text moderation is not configured or unavailable; message was not submitted }
+  /admin/moderation:
+    get:
+      summary: List text held for administrator review
+      responses:
+        "200": { description: Pending moderation cases and their content }
+        "403": { description: Administrator access required }
+  /admin/moderation/{id}:
+    patch:
+      summary: Approve or reject a held item
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [approved, rejected] }
+      responses:
+        "200": { description: Moderation decision applied }
+        "403": { description: Administrator access required }
+        "404": { description: Pending item not found }
+  /search:
+    get:
+      summary: Search public posts and user profiles
+      parameters:
+        - in: query
+          name: q
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 80 }
+      responses:
+        "200": { description: Matching users and public posts }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
