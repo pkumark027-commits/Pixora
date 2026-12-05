@@ -10,7 +10,8 @@ export function connectSocket() {
   if (connection?.connected && token === accessToken) return connection;
   connection?.disconnect();
   token = accessToken;
-  connection = io("/", { path: "/socket.io", autoConnect: true, auth: { token: accessToken } });
+  const socketUrl = import.meta.env.VITE_SOCKET_URL?.trim() || "/";
+  connection = io(socketUrl, { path: "/socket.io", autoConnect: true, auth: { token: accessToken } });
   return connection;
 }
 

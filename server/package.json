@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
+    "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test src/test/app.test.ts",
     "demo-account": "tsx scripts/createDemoAccount.ts",

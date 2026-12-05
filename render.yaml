@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: pixora-api-pkumark027
+    runtime: node
+    plan: 0.5c-512mb
+    buildCommand: npm ci && npm run build -w server
+    startCommand: npm run start -w server
+    healthCheckPath: /api/health
+    disk:
+      name: pixora-media
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: CLIENT_ORIGIN
+        sync: false
+      - key: MONGODB_URI
+        sync: false
+      - key: MONGODB_DB_NAME
+        sync: false
+      - key: JWT_ACCESS_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      - key: LOCAL_DATABASE_FALLBACK
+        value: "false"
+      - key: MEDIA_DIR
+        value: /var/data/uploads
