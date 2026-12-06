@@ -6,6 +6,7 @@ export const api = axios.create({
   withCredentials: true
 });
 
+const apiUnavailableMessage = "Pixora's API is not deployed. Account features are unavailable.";
 let refreshRequest: Promise<string> | null = null;
 type RetriableConfig = InternalAxiosRequestConfig & { _pixoraRetried?: boolean };
 
@@ -15,7 +16,13 @@ api.interceptors.request.use((request) => {
   return request;
 });
 
-api.interceptors.response.use(undefined, async (error: unknown) => {
+api.interceptors.response.use((response) => {
+  const contentType = response.headers["content-type"];
+  if (typeof contentType === "string" && contentType.includes("text/html")) {
+    throw new Error(apiUnavailableMessage);
+  }
+  return response;
+}, async (error: unknown) => {
   if (!axios.isAxiosError(error)) return Promise.reject(error);
   const original = error.config as RetriableConfig | undefined;
   const authEndpoint = original?.url?.startsWith("/auth/");
@@ -52,6 +59,7 @@ function responseMessage(payload: unknown): string | undefined {
 }
 
 export function errorMessage(error: unknown) {
+  if (error instanceof Error && error.message === apiUnavailableMessage) return apiUnavailableMessage;
   if (axios.isAxiosError(error)) {
     if (!error.response) return "Pixora couldn’t reach its API. Please check that the server is running.";
     return responseMessage(error.response.data) ?? "We couldn't complete that request. Please try again.";
