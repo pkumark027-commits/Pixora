@@ -5,7 +5,7 @@
   "outputDirectory": "client/dist",
   "rewrites": [
     {
-      "source": "/api/:path((?!blob/upload).*)",
+      "source": "/api/:path*",
       "destination": "/api/index?__pixora_path=:path*"
     },
     {
