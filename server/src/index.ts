@@ -33,6 +33,6 @@ try {
     : error instanceof Error && /ENOTFOUND|ECONNREFUSED|ETIMEDOUT|server selection|network/i.test(error.message)
       ? "network or server-selection failure"
       : "unexpected database failure";
-  console.error(`Database startup failed: ${category}. Check the MongoDB settings in Render.`);
+  console.error(`Database startup failed: ${category}. Check the MongoDB settings in the API environment.`);
   process.exitCode = 1;
 }
