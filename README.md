@@ -29,13 +29,23 @@ To provision one account directly, run `npm run add-user -w server -- <username>
 
 When `OPENAI_API_KEY` is configured, Pixora sends user-written post, comment, story, reel, and direct-message text to OpenAI's Moderation API. Text categorized as harassment or hate is held from other users until an administrator approves or rejects it. No accounts are automatically banned. Because direct-message text is included, configure this only after informing users about the external processing. If the API key is missing or moderation is unavailable, non-empty text is not submitted.
 
-The API is available at `http://localhost:4000/api`. Vite proxies `/api` and `/uploads` during development. Uploaded images and videos are stored locally under `server/uploads/` for development; production must use a persistent disk or durable object storage.
+The API is available at `http://localhost:4000/api`. Vite proxies `/api` and `/uploads` during development. Local uploads are stored under `server/uploads/`; production uploads go directly from the browser to Vercel Blob and are validated by the API before being saved.
 
-## Deploy the frontend to Vercel
+## Deploy the full stack to Vercel
 
-The Vercel configuration builds and serves the React/Vite client and routes client-side pages to the SPA entry point. It does not deploy or proxy a backend. The Express/Socket.IO API source remains in `server/`, and local development continues to proxy API requests to it. Account creation, sign-in, and other API-dependent features require a separately deployed API; without one, those features are unavailable on the Vercel site.
+The root `vercel.json` builds the React/Vite client and routes `/api/*` to a Vercel Function that runs the Express API. MongoDB Atlas stores application data, Vercel Blob stores production media, and the UI polls the API for message and notification updates. Local development continues to run the Express server and Vite proxy.
 
-Import the `client` directory as the Vercel project root. `client/vercel.json` configures SPA routing for that project root. If you instead set the repository root as the Vercel project root, use the root `vercel.json`. To restore production API features, deploy `server/` to a hosting provider and configure the frontend API and `VITE_SOCKET_URL` for that deployment. Keep database and JWT secrets in the API host's environment, never in Git or Vercel. No demo accounts or seed data are created by deployment.
+1. In Vercel Project Settings → Build and Development Settings, set **Root Directory** to the repository root (not `client/`).
+2. Create and connect a **public Vercel Blob** store to the project. Select **Add a read-write token env var to this connection** so Vercel sets `BLOB_READ_WRITE_TOKEN`.
+3. Add these environment variables to the Vercel project for Production and Preview:
+   - `MONGODB_URI` and `MONGODB_DB_NAME` for MongoDB Atlas.
+   - `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET`, each a unique, private random value of at least 24 characters.
+   - `BLOB_READ_WRITE_TOKEN` from the connected Blob store.
+   - `CLIENT_ORIGIN` set to the deployed site origin, for example `https://pixora.example.com` (no trailing slash). If unset on Preview, Pixora uses Vercel's `VERCEL_URL`.
+   - `OPENAI_API_KEY` if text moderation and publishing captions/messages are required.
+4. Ensure Atlas Network Access permits connections from the deployed Vercel Functions, then redeploy.
+
+The root build command is `npm run build`; the static output is `client/dist`. No separate API host or socket URL is needed. Never commit database credentials, JWT secrets, or Blob tokens. No demo accounts or seed data are created by deployment.
 
 The implemented route contract is documented in [`docs/openapi.yaml`](./docs/openapi.yaml).
 

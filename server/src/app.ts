@@ -19,24 +19,22 @@ import {
 import { asyncRoute, errorHandler, HttpError, requireAuth, type AuthRequest } from "./middleware.js";
 import { createNotification, registerFeatures } from "./features.js";
 import { checkBullying, checkUploadedText, createModerationReview } from "./moderation.js";
-import type { Server } from "socket.io";
+import { deleteStoredMedia, storeLocalUpload, validateBlobUpload } from "./media.js";
 import { sendAccountEmail } from "./mailer.js";
 
 const app = express();
-let socketServer: Server | null = null;
 type DatabaseMode = "atlas" | "local-mongo" | "local-fallback";
 let databaseMode: DatabaseMode = "atlas";
-export function attachSocketServer(server: Server) {
-  socketServer = server;
-}
+let databaseConnection: Promise<{ mode: DatabaseMode; stop: () => Promise<void> }> | null = null;
+mongoose.connection.on("disconnected", () => { databaseConnection = null; });
 const mediaPath = path.resolve(config.MEDIA_DIR);
-fs.mkdirSync(mediaPath, { recursive: true });
+if (!process.env.VERCEL) fs.mkdirSync(mediaPath, { recursive: true });
 
 app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
 app.use(cors({ origin: config.CLIENT_ORIGIN, credentials: true }));
 app.use(express.json({ limit: "1mb" }));
 app.use(cookieParser());
-app.use("/uploads", express.static(mediaPath, { maxAge: "1d", immutable: false }));
+if (!process.env.VERCEL) app.use("/uploads", express.static(mediaPath, { maxAge: "1d", immutable: false }));
 app.get("/api/health", (_req, res) => res.json({ status: "ok", database: databaseMode }));
 
 const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: true, legacyHeaders: false });
@@ -236,10 +234,11 @@ auth.get("/me", requireAuth, asyncRoute(async (req: AuthRequest, res) => {
 }));
 auth.delete("/account", requireAuth, asyncRoute(async (req: AuthRequest, res) => {
   const userId = new mongoose.Types.ObjectId(req.userId);
-  const [posts, stories, reels, conversations] = await Promise.all([
+  const [posts, stories, reels, account, conversations] = await Promise.all([
     Post.find({ author: userId }).select("_id image"),
     Story.find({ author: userId }).select("_id mediaUrl"),
     Reel.find({ author: userId }).select("_id videoUrl"),
+    User.findById(userId).select("avatar"),
     Conversation.find({ members: userId }).select("_id")
   ]);
   const postIds = posts.map((post) => post._id);
@@ -272,31 +271,17 @@ auth.delete("/account", requireAuth, asyncRoute(async (req: AuthRequest, res) =>
   const mediaUrls = [
     ...posts.map((post) => post.image),
     ...stories.map((story) => story.mediaUrl),
-    ...reels.map((reel) => reel.videoUrl)
+    ...reels.map((reel) => reel.videoUrl),
+    account?.avatar ?? ""
   ];
-  await Promise.all(mediaUrls.map(async (url) => {
-    const name = path.basename(url);
-    const file = path.resolve(mediaPath, name);
-    if (path.dirname(file) === mediaPath) await fs.promises.rm(file, { force: true });
-  }));
+  await Promise.all(mediaUrls.filter(Boolean).map(deleteStoredMedia));
   res.clearCookie("pixora_refresh", { ...refreshCookie, maxAge: undefined });
   res.status(204).end();
 }));
 app.use("/api/auth", auth);
 
 const profileUpload = multer({
-  storage: multer.diskStorage({
-    destination: (_req, _file, callback) => callback(null, mediaPath),
-    filename: (_req, file, callback) => {
-      const extension = {
-        "image/jpeg": ".jpg",
-        "image/png": ".png",
-        "image/webp": ".webp",
-        "image/gif": ".gif"
-      }[file.mimetype] ?? ".img";
-      callback(null, `avatar-${randomUUID()}${extension}`);
-    }
-  }),
+  storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024, files: 1 },
   fileFilter: (_req, file, callback) => {
     if (!["image/jpeg", "image/png", "image/webp", "image/gif"].includes(file.mimetype)) {
@@ -313,14 +298,12 @@ users.patch("/me", requireAuth, profileUpload.single("avatar"), asyncRoute(async
     isPrivate: req.body.isPrivate === "true" ? true : req.body.isPrivate === "false" ? false : req.body.isPrivate
   };
   const updates = profileSchema.parse(body);
-  if (req.file) updates.avatar = `/uploads/${req.file.filename}`;
+  if (req.file) updates.avatar = await storeLocalUpload(req.file, "avatar");
+  else if (updates.avatar) updates.avatar = await validateBlobUpload(updates.avatar, req.userId!, "avatar");
   const existing = await User.findById(req.userId).select("avatar");
   const user = await User.findByIdAndUpdate(req.userId, { $set: updates }, { new: true, runValidators: true });
   if (!user) throw new HttpError(404, "Account not found.");
-  if (req.file && existing?.avatar?.startsWith("/uploads/")) {
-    const oldFile = path.resolve(mediaPath, path.basename(existing.avatar));
-    if (path.dirname(oldFile) === mediaPath) await fs.promises.rm(oldFile, { force: true });
-  }
+  if ((req.file || updates.avatar) && existing?.avatar && existing.avatar !== updates.avatar) await deleteStoredMedia(existing.avatar);
   res.json({ user: publicUser(user) });
 }));
 users.get("/suggested", requireAuth, asyncRoute(async (req: AuthRequest, res) => {
@@ -373,7 +356,7 @@ users.post("/follow-requests/:id", requireAuth, asyncRoute(async (req: AuthReque
       actor: req.userId!,
       kind: "follow",
       message: "accepted your follow request."
-    }, socketServer);
+    });
   } else {
     await request.deleteOne();
   }
@@ -427,24 +410,13 @@ users.post("/:id/follow", requireAuth, asyncRoute(async (req: AuthRequest, res) 
     actor: req.userId!,
     kind: status === "pending" ? "follow_request" : "follow",
     message: status === "pending" ? "sent you a follow request." : "started following you."
-  }, socketServer);
+  });
   res.status(201).json({ status });
 }));
 app.use("/api/users", users);
 
 const upload = multer({
-  storage: multer.diskStorage({
-    destination: (_req, _file, callback) => callback(null, mediaPath),
-    filename: (_req, file, callback) => {
-      const extension = {
-        "image/jpeg": ".jpg",
-        "image/png": ".png",
-        "image/webp": ".webp",
-        "image/gif": ".gif"
-      }[file.mimetype] ?? ".img";
-      callback(null, `${randomUUID()}${extension}`);
-    }
-  }),
+  storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024, files: 1 },
   fileFilter: (_req, file, callback) => {
     if (!["image/jpeg", "image/png", "image/webp", "image/gif"].includes(file.mimetype)) {
@@ -497,14 +469,17 @@ posts.get("/", requireAuth, asyncRoute(async (req: AuthRequest, res) => {
   });
 }));
 posts.post("/", requireAuth, upload.single("image"), asyncRoute(async (req: AuthRequest, res) => {
-  if (!req.file) throw new HttpError(400, "Choose an image to publish.");
+  if (!req.file && !req.body.imageUrl) throw new HttpError(400, "Choose an image to publish.");
   const caption = z.string().trim().max(2200).parse(req.body.caption ?? "");
   const hashtags = Array.from(new Set((caption.match(/#[\p{L}\p{N}_]+/gu) ?? []).map((tag) => tag.slice(1).toLowerCase())));
-  const moderation = await checkUploadedText(caption, req.file.path);
+  const image = req.file
+    ? await storeLocalUpload(req.file, "post")
+    : await validateBlobUpload(req.body.imageUrl, req.userId!, "post");
+  const moderation = await checkUploadedText(caption, image);
   const post = await Post.create({
     author: req.userId,
     caption,
-    image: `/uploads/${req.file.filename}`,
+    image,
     hashtags,
     moderationStatus: moderation.flagged ? "pending" : "approved"
   });
@@ -517,7 +492,7 @@ posts.post("/", requireAuth, upload.single("image"), asyncRoute(async (req: Auth
       scores: moderation.scores
     }, async () => {
       await post.deleteOne();
-      await fs.promises.rm(req.file!.path, { force: true });
+      await deleteStoredMedia(image);
     });
   }
   await post.populate("author", "username name avatar");
@@ -565,8 +540,7 @@ posts.delete("/:id", requireAuth, asyncRoute(async (req: AuthRequest, res) => {
     Like.deleteMany({ post: post._id }),
     SavedPost.deleteMany({ post: post._id })
   ]);
-  const file = path.resolve(mediaPath, path.basename(post.image));
-  if (path.dirname(file) === mediaPath) await fs.promises.rm(file, { force: true });
+  await deleteStoredMedia(post.image);
   res.status(204).end();
 }));
 posts.post("/:id/like", requireAuth, asyncRoute(async (req: AuthRequest, res) => {
@@ -594,7 +568,7 @@ posts.post("/:id/like", requireAuth, asyncRoute(async (req: AuthRequest, res) =>
     kind: "like",
     targetId: post._id,
     message: "liked your post."
-  }, socketServer);
+  });
   res.json({ liked: true });
 }));
 posts.get("/:id/comments", requireAuth, asyncRoute(async (req: AuthRequest, res) => {
@@ -653,7 +627,7 @@ posts.post("/:id/comments", requireAuth, asyncRoute(async (req: AuthRequest, res
       kind: "comment",
       targetId: post._id,
       message: "commented on your post."
-    }, socketServer);
+    });
   }
   res.status(201).json({ comment, pendingReview: moderation.flagged });
 }));
@@ -687,11 +661,23 @@ search.get("/", requireAuth, asyncRoute(async (req: AuthRequest, res) => {
 }));
 app.use("/api/search", search);
 
-registerFeatures(app, () => socketServer, config.CLIENT_ORIGIN);
+registerFeatures(app);
 app.use((req, _res, next) => next(new HttpError(404, `No route for ${req.method} ${req.path}`)));
 app.use(errorHandler);
 
-export async function connectDatabase() {
+export function connectDatabase() {
+  if (mongoose.connection.readyState === 1) {
+    return Promise.resolve({ mode: databaseMode, stop: async () => undefined });
+  }
+  const connection = databaseConnection ?? connectDatabaseInner().catch((error: unknown) => {
+    databaseConnection = null;
+    throw error;
+  });
+  databaseConnection = connection;
+  return connection;
+}
+
+async function connectDatabaseInner() {
   try {
     await mongoose.connect(config.MONGODB_URI, {
       ...(config.MONGODB_DB_NAME ? { dbName: config.MONGODB_DB_NAME } : {}),
@@ -718,7 +704,10 @@ export async function connectDatabase() {
     await mongoose.connect(localDatabase.getUri(config.LOCAL_DATABASE_NAME), { serverSelectionTimeoutMS: 8000 });
     databaseMode = "local-fallback";
     console.warn("The configured local MongoDB is unreachable. Pixora is using a persistent local development database; these records are not in Atlas.");
-    return { mode: "local-fallback" as const, stop: async () => localDatabase.stop() };
+    return {
+      mode: "local-fallback" as const,
+      stop: async () => { await localDatabase.stop(); }
+    };
   }
 }
 

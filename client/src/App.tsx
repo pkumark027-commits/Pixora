@@ -13,7 +13,6 @@ import { NotificationsPage } from "./pages/NotificationsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { AdminPage } from "./pages/AdminPage";
 import { SavedPage } from "./pages/SavedPage";
-import { disconnectSocket } from "./socket";
 
 export default function App() {
   const user = useSession((state) => state.user);
@@ -49,7 +48,6 @@ export default function App() {
         } catch (error) {
           setSessionError(errorMessage(error));
         }
-        disconnectSocket();
         useSession.getState().clearSession();
       }} />
       {sessionError && <div className="global-toast" role="status">{sessionError}</div>}

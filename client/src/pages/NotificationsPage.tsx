@@ -3,7 +3,6 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, errorMessage } from "../api";
 import { Avatar } from "../components/Avatar";
-import { connectSocket } from "../socket";
 import type { PixoraNotification } from "../types";
 
 const icons: Record<string, typeof Bell> = {
@@ -24,29 +23,26 @@ export function NotificationsPage() {
   const load = useCallback(async () => {
     try {
       const { data } = await api.get("/notifications");
-      setNotifications(data.notifications);
-      setUnread(data.unreadCount);
-      setError("");
       if (data.unreadCount) {
         await api.patch("/notifications/read", {});
         setUnread(0);
+        const readAt = new Date().toISOString();
+        setNotifications(data.notifications.map((item: PixoraNotification) => item.readAt ? item : { ...item, readAt }));
+      } else {
+        setUnread(0);
+        setNotifications(data.notifications);
       }
+      setError("");
     } catch (reason) {
       setError(errorMessage(reason));
     }
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
   useEffect(() => {
-    const socket = connectSocket();
-    if (!socket) return;
-    const receive = (notification: PixoraNotification) => {
-      setNotifications((current) => [notification, ...current]);
-      setUnread((count) => count + 1);
-    };
-    socket.on("notification:new", receive);
-    return () => { socket.off("notification:new", receive); };
-  }, []);
+    void load();
+    const interval = window.setInterval(() => void load(), 15000);
+    return () => window.clearInterval(interval);
+  }, [load]);
 
   return (
     <div className="notifications-page">

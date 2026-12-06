@@ -1,8 +1,8 @@
-import { rm } from "node:fs/promises";
 import { z } from "zod";
 import { config } from "./config.js";
 import { HttpError } from "./middleware.js";
 import { ModerationReview } from "./models.js";
+import { deleteStoredMedia } from "./media.js";
 
 const responseSchema = z.object({
   results: z.array(z.object({
@@ -58,11 +58,11 @@ export async function checkBullying(text: string) {
   };
 }
 
-export async function checkUploadedText(text: string, filePath: string) {
+export async function checkUploadedText(text: string, mediaUrl: string) {
   try {
     return await checkBullying(text);
   } catch (error) {
-    await rm(filePath, { force: true });
+    await deleteStoredMedia(mediaUrl);
     throw error;
   }
 }

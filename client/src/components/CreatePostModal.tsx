@@ -1,6 +1,7 @@
 import { ImagePlus, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api, errorMessage } from "../api";
+import { uploadMedia } from "../mediaUpload";
 import { Avatar } from "./Avatar";
 import { useSession } from "../store";
 import type { Post } from "../types";
@@ -42,10 +43,16 @@ export function CreatePostModal({ onClose, onCreated }: { onClose: () => void; o
     setSaving(true);
     setError("");
     try {
-      const body = new FormData();
-      body.append("image", file);
-      body.append("caption", caption);
-      const { data } = await api.post("/posts", body);
+      let data;
+      if (import.meta.env.PROD) {
+        const imageUrl = await uploadMedia(file, "post");
+        ({ data } = await api.post("/posts", { imageUrl, caption }));
+      } else {
+        const body = new FormData();
+        body.append("image", file);
+        body.append("caption", caption);
+        ({ data } = await api.post("/posts", body));
+      }
       if (data.pendingReview) {
         setSubmittedForReview(true);
         return;

@@ -2,6 +2,7 @@ import { Heart, Pencil, Trash2, Upload, Volume2, VolumeX, X } from "lucide-react
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, errorMessage } from "../api";
+import { uploadMedia } from "../mediaUpload";
 import { Avatar } from "../components/Avatar";
 import { useSession } from "../store";
 import type { Reel } from "../types";
@@ -41,14 +42,20 @@ export function ReelsPage() {
   const publish = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!file) return;
-    const body = new FormData();
-    body.append("video", file);
-    body.append("caption", caption);
     setUploading(true);
     setError("");
     setStatusMessage("");
     try {
-      const { data } = await api.post("/reels", body);
+      let data;
+      if (import.meta.env.PROD) {
+        const videoUrl = await uploadMedia(file, "reel");
+        ({ data } = await api.post("/reels", { videoUrl, caption }));
+      } else {
+        const body = new FormData();
+        body.append("video", file);
+        body.append("caption", caption);
+        ({ data } = await api.post("/reels", body));
+      }
     if (data.pendingReview) {
       setCaption("");
       setFile(null);

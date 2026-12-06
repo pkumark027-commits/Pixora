@@ -159,6 +159,12 @@ test("auth, media posts, private follow approval, likes, and comments work end t
   assert.equal(refreshed.status, 200);
   assert.ok(refreshed.body.accessToken);
 
+  const externalMedia = await ownerAgent
+    .post("/api/posts")
+    .set("Authorization", `Bearer ${refreshed.body.accessToken}`)
+    .send({ imageUrl: "https://example.invalid/not-owned.png", caption: "" });
+  assert.equal(externalMedia.status, 400);
+
   const privacyUpdate = await ownerAgent
     .patch("/api/users/me")
     .set("Authorization", `Bearer ${refreshed.body.accessToken}`)
@@ -366,7 +372,7 @@ test("auth, media posts, private follow approval, likes, and comments work end t
   assert.equal(pendingStoryResponse.status, 201);
   assert.equal(pendingStoryResponse.body.pendingReview, true);
   const pendingStoryId = pendingStoryResponse.body.story._id as string;
-  const pendingStoryFile = path.join(process.env.MEDIA_DIR!, path.basename(new URL(pendingStoryResponse.body.story.mediaUrl).pathname));
+  const pendingStoryFile = path.join(process.env.MEDIA_DIR!, path.basename(new URL(pendingStoryResponse.body.story.mediaUrl, process.env.CLIENT_ORIGIN).pathname));
   const visibleStories = await visitorAgent
     .get("/api/stories")
     .set("Authorization", `Bearer ${visitorToken}`);
@@ -385,7 +391,7 @@ test("auth, media posts, private follow approval, likes, and comments work end t
     .set("Authorization", `Bearer ${visitorToken}`);
   assert.equal(visibleReels.body.reels.some((reel: { _id: string }) => reel._id === pendingReelId), false);
 
-  const reelMediaFile = path.join(process.env.MEDIA_DIR!, path.basename(new URL(reelResponse.body.reel.videoUrl).pathname));
+  const reelMediaFile = path.join(process.env.MEDIA_DIR!, path.basename(new URL(reelResponse.body.reel.videoUrl, process.env.CLIENT_ORIGIN).pathname));
   const rejectedReelDelete = await visitorAgent
     .delete(`/api/reels/${reelId}`)
     .set("Authorization", `Bearer ${visitorToken}`);

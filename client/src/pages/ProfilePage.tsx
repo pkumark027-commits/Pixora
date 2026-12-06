@@ -2,6 +2,7 @@ import { ArrowUpRight, Ban, Camera, Check, Flag, Grid3X3, LockKeyhole, MessageCi
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, errorMessage } from "../api";
+import { uploadMedia } from "../mediaUpload";
 import { Avatar } from "../components/Avatar";
 import { useSession } from "../store";
 import type { Post, Reel, User } from "../types";
@@ -99,13 +100,19 @@ export function ProfilePage() {
     event.preventDefault();
     setBusy(true);
     try {
-      const body = new FormData();
-      body.append("name", form.name);
-      body.append("bio", form.bio);
-      body.append("website", form.website);
-      body.append("isPrivate", String(form.isPrivate));
-      if (avatarFile) body.append("avatar", avatarFile);
-      const { data } = await api.patch("/users/me", body);
+      let data;
+      if (avatarFile && import.meta.env.PROD) {
+        const avatar = await uploadMedia(avatarFile, "avatar");
+        ({ data } = await api.patch("/users/me", { ...form, avatar }));
+      } else {
+        const body = new FormData();
+        body.append("name", form.name);
+        body.append("bio", form.bio);
+        body.append("website", form.website);
+        body.append("isPrivate", String(form.isPrivate));
+        if (avatarFile) body.append("avatar", avatarFile);
+        ({ data } = await api.patch("/users/me", body));
+      }
       if (data.user) useSession.getState().setSession(data.user, useSession.getState().accessToken ?? "");
       await load();
       setAvatarFile(null);

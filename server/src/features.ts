@@ -1,23 +1,16 @@
-import { randomUUID } from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import type { Application, Response } from "express";
 import { Router } from "express";
-import type { Server } from "socket.io";
 import mongoose from "mongoose";
 import multer from "multer";
 import { z } from "zod";
-import { config } from "./config.js";
 import {
   Comment, Conversation, Follow, Message, ModerationReview, Notification, Post, Reel, Relationship,
   Report, SavedPost, Story, StoryReaction, StoryView, UsageSummary, User
 } from "./models.js";
 import { asyncRoute, HttpError, requireAuth, type AuthRequest } from "./middleware.js";
 import { checkBullying, checkUploadedText, createModerationReview, type ModerationTargetType } from "./moderation.js";
+import { deleteStoredMedia, storeLocalUpload, validateBlobUpload } from "./media.js";
 
-type SocketServer = Server | null;
-const mediaDirectory = path.resolve(config.MEDIA_DIR);
-fs.mkdirSync(mediaDirectory, { recursive: true });
 const visibleModerationStatus = { $in: ["approved", null] };
 
 const mediaTypes: Record<string, string> = {
@@ -31,10 +24,7 @@ const mediaTypes: Record<string, string> = {
 };
 
 const mediaUpload = multer({
-  storage: multer.diskStorage({
-    destination: (_req, _file, callback) => callback(null, mediaDirectory),
-    filename: (_req, file, callback) => callback(null, `${randomUUID()}${mediaTypes[file.mimetype] ?? ".bin"}`)
-  }),
+  storage: multer.memoryStorage(),
   limits: { fileSize: 150 * 1024 * 1024, files: 1 },
   fileFilter: (_req, file, callback) => {
     if (!mediaTypes[file.mimetype]) return callback(new HttpError(415, "Choose a supported image or video."));
@@ -42,11 +32,7 @@ const mediaUpload = multer({
   }
 });
 
-function emitToUser(io: SocketServer, userId: string, event: string, payload: unknown) {
-  io?.to(`user:${userId}`).emit(event, payload);
-}
-
-async function notify(io: SocketServer, input: {
+async function notify(input: {
   recipient: string;
   actor: string;
   kind: "follow" | "follow_request" | "like" | "comment" | "story_reply" | "message" | "mention";
@@ -54,14 +40,7 @@ async function notify(io: SocketServer, input: {
   message: string;
 }) {
   if (input.recipient === input.actor) return;
-  const notification = await Notification.create(input);
-  await notification.populate("actor", "username name avatar");
-  const date = new Date().toISOString().slice(0, 10);
-  const [quietMode, muted] = await Promise.all([
-    UsageSummary.exists({ user: input.recipient, date, quietMode: true }),
-    Relationship.exists({ owner: input.recipient, target: input.actor, kind: "mute" })
-  ]);
-  if (!quietMode && !muted) emitToUser(io, input.recipient, "notification:new", notification);
+  await Notification.create(input);
 }
 
 async function assertVisible(viewerId: string, ownerId: string, isPrivate: boolean) {
@@ -79,7 +58,7 @@ async function assertVisible(viewerId: string, ownerId: string, isPrivate: boole
   }
 }
 
-function uploads(router: Router, base: string, getSocket: () => SocketServer) {
+function uploads(router: Router) {
   router.get("/stories", requireAuth, asyncRoute(async (req: AuthRequest, res) => {
     const following = await Follow.find({ follower: req.userId, status: "accepted" }).distinct("following");
     const blocked = await Relationship.find({
@@ -108,17 +87,20 @@ function uploads(router: Router, base: string, getSocket: () => SocketServer) {
     res.json({ stories: visibleStories.map((story) => ({ ...story.toObject(), viewed: viewedSet.has(story._id.toString()) })) });
   }));
   router.post("/stories", requireAuth, mediaUpload.single("media"), asyncRoute(async (req: AuthRequest, res) => {
-    if (!req.file || !req.file.mimetype.startsWith("image/") && !req.file.mimetype.startsWith("video/")) {
+    if (!req.file && !req.body.mediaUrl) {
       throw new HttpError(400, "Choose an image or video for your story.");
     }
     const audience = z.enum(["followers", "public"]).default("followers").parse(req.body.audience);
     const caption = z.string().trim().max(500).default("").parse(req.body.caption ?? "");
-    const moderation = await checkUploadedText(caption, req.file.path);
+    const mediaUrl = req.file
+      ? await storeLocalUpload(req.file, "story")
+      : await validateBlobUpload(req.body.mediaUrl, req.userId!, "story");
+    const moderation = await checkUploadedText(caption, mediaUrl);
     const user = await User.findById(req.userId).select("isPrivate");
     const story = await Story.create({
       author: req.userId,
-      mediaUrl: `${base}/uploads/${req.file.filename}`,
-      mediaType: req.file.mimetype.startsWith("video/") ? "video" : "image",
+      mediaUrl,
+      mediaType: req.file?.mimetype.startsWith("video/") || /\.(mp4|webm|mov)$/i.test(new URL(mediaUrl, "https://pixora.invalid").pathname) ? "video" : "image",
       caption,
       moderationStatus: moderation.flagged ? "pending" : "approved",
       audience,
@@ -133,7 +115,7 @@ function uploads(router: Router, base: string, getSocket: () => SocketServer) {
         scores: moderation.scores
       }, async () => {
         await story.deleteOne();
-        await fs.promises.rm(req.file!.path, { force: true });
+        await deleteStoredMedia(mediaUrl);
       });
     }
     await story.populate("author", "username name avatar");
@@ -181,7 +163,7 @@ function uploads(router: Router, base: string, getSocket: () => SocketServer) {
         await reaction.deleteOne();
       });
     } else {
-      await notify(getSocket(), {
+      await notify({
         recipient: story.author._id.toString(),
         actor: req.userId!,
         kind: "story_reply",
@@ -204,13 +186,16 @@ function uploads(router: Router, base: string, getSocket: () => SocketServer) {
     res.json({ reels });
   }));
   router.post("/reels", requireAuth, mediaUpload.single("video"), asyncRoute(async (req: AuthRequest, res) => {
-    if (!req.file || !req.file.mimetype.startsWith("video/")) throw new HttpError(400, "Choose a video to publish.");
+    if (!req.file && !req.body.videoUrl) throw new HttpError(400, "Choose a video to publish.");
     const caption = z.string().trim().max(2200).default("").parse(req.body.caption ?? "");
     const hashtags = Array.from(new Set((caption.match(/#[\p{L}\p{N}_]+/gu) ?? []).map((tag) => tag.slice(1).toLowerCase())));
-    const moderation = await checkUploadedText(caption, req.file.path);
+    const videoUrl = req.file
+      ? await storeLocalUpload(req.file, "reel")
+      : await validateBlobUpload(req.body.videoUrl, req.userId!, "reel");
+    const moderation = await checkUploadedText(caption, videoUrl);
     const reel = await Reel.create({
       author: req.userId,
-      videoUrl: `${base}/uploads/${req.file.filename}`,
+      videoUrl,
       caption,
       hashtags,
       moderationStatus: moderation.flagged ? "pending" : "approved"
@@ -224,7 +209,7 @@ function uploads(router: Router, base: string, getSocket: () => SocketServer) {
         scores: moderation.scores
       }, async () => {
         await reel.deleteOne();
-        await fs.promises.rm(req.file!.path, { force: true });
+        await deleteStoredMedia(videoUrl);
       });
     }
     await reel.populate("author", "username name avatar");
@@ -270,8 +255,7 @@ function uploads(router: Router, base: string, getSocket: () => SocketServer) {
       SavedPost.deleteMany({ post: reel._id, targetModel: "Reel" }),
       ModerationReview.deleteMany({ targetType: "reel", targetId: reel._id })
     ]);
-    const file = path.resolve(mediaDirectory, path.basename(reel.videoUrl));
-    if (path.dirname(file) === mediaDirectory) await fs.promises.rm(file, { force: true });
+    await deleteStoredMedia(reel.videoUrl);
     res.status(204).end();
   }));
   router.post("/reels/:id/view", requireAuth, asyncRoute(async (req: AuthRequest, res) => {
@@ -297,7 +281,7 @@ function uploads(router: Router, base: string, getSocket: () => SocketServer) {
   }));
 }
 
-function messaging(router: Router, getSocket: () => SocketServer) {
+function messaging(router: Router) {
   router.get("/conversations", requireAuth, asyncRoute(async (req: AuthRequest, res) => {
     const conversations = await Conversation.find({ members: req.userId })
       .sort({ lastMessageAt: -1 }).limit(50)
@@ -354,8 +338,11 @@ function messaging(router: Router, getSocket: () => SocketServer) {
   }));
   router.post("/conversations/:id/messages", requireAuth, asyncRoute(async (req: AuthRequest, res) => {
     const text = z.string().trim().max(4000).default("").parse(req.body.text ?? "");
-    const mediaUrl = z.string().max(500).default("").parse(req.body.mediaUrl ?? "");
-    if (!text && !mediaUrl) throw new HttpError(400, "Write a message or attach media.");
+    const submittedMediaUrl = z.string().max(2000).default("").parse(req.body.mediaUrl ?? "");
+    if (!text && !submittedMediaUrl) throw new HttpError(400, "Write a message or attach media.");
+    const mediaUrl = submittedMediaUrl
+      ? await validateBlobUpload(submittedMediaUrl, req.userId!, "message")
+      : "";
     const conversation = await Conversation.findOne({ _id: req.params.id, members: req.userId });
     if (!conversation) throw new HttpError(404, "Conversation not found.");
     const members = conversation.members as unknown as mongoose.Types.ObjectId[];
@@ -383,14 +370,11 @@ function messaging(router: Router, getSocket: () => SocketServer) {
       res.status(201).json({ pendingReview: true });
       return;
     }
-    const io = getSocket();
     await message.populate("sender", "username name avatar");
     conversation.lastMessage = message._id;
     conversation.lastMessageAt = message.createdAt;
     await conversation.save();
-    io?.to(`conversation:${conversation._id}`).emit("message:new", message);
-    await notify(io, { recipient: peerId, actor: req.userId!, kind: "message", targetId: conversation._id, message: text || "Sent an attachment." });
-    emitToUser(io, peerId, "conversation:updated", { conversationId: conversation._id, senderId: req.userId });
+    await notify({ recipient: peerId, actor: req.userId!, kind: "message", targetId: conversation._id, message: text || "Sent an attachment." });
     res.status(201).json({ message, pendingReview: false });
   }));
   router.post("/conversations/:id/read", requireAuth, asyncRoute(async (req: AuthRequest, res) => {
@@ -402,8 +386,6 @@ function messaging(router: Router, getSocket: () => SocketServer) {
       readAt: null,
       moderationStatus: visibleModerationStatus
     }, { $set: { readAt: new Date() } });
-    const io = getSocket();
-    io?.to(`conversation:${conversation._id}`).emit("messages:read", { userId: req.userId, count: result.modifiedCount });
     res.json({ read: result.modifiedCount });
   }));
 }
@@ -578,12 +560,12 @@ async function updateModeratedContent(type: ModerationTargetType, id: mongoose.T
   }
 }
 
-async function notifyApprovedContent(type: ModerationTargetType, id: mongoose.Types.ObjectId, io: SocketServer) {
+async function notifyApprovedContent(type: ModerationTargetType, id: mongoose.Types.ObjectId) {
   if (type === "comment") {
     const comment = await Comment.findById(id).populate<{ post: { _id: mongoose.Types.ObjectId; author: mongoose.Types.ObjectId } }>("post", "author");
     if (!comment) return;
     await Post.updateOne({ _id: comment.post._id }, { $inc: { commentsCount: 1 } });
-    await notify(io, {
+    await notify({
       recipient: comment.post.author.toString(),
       actor: comment.author.toString(),
       kind: "comment",
@@ -593,7 +575,7 @@ async function notifyApprovedContent(type: ModerationTargetType, id: mongoose.Ty
   } else if (type === "story-reaction") {
     const reaction = await StoryReaction.findById(id).populate<{ story: { _id: mongoose.Types.ObjectId; author: mongoose.Types.ObjectId } }>("story", "author");
     if (!reaction) return;
-    await notify(io, {
+    await notify({
       recipient: reaction.story.author.toString(),
       actor: reaction.sender.toString(),
       kind: "story_reply",
@@ -613,19 +595,17 @@ async function notifyApprovedContent(type: ModerationTargetType, id: mongoose.Ty
     conversation.lastMessage = message._id;
     conversation.lastMessageAt = message.createdAt;
     await conversation.save();
-    io?.to(`conversation:${conversation._id}`).emit("message:new", message);
-    await notify(io, {
+    await notify({
       recipient: peerId.toString(),
       actor: message.sender._id.toString(),
       kind: "message",
       targetId: conversation._id,
       message: message.text || "Sent an attachment."
     });
-    emitToUser(io, peerId.toString(), "conversation:updated", { conversationId: conversation._id, senderId: message.sender._id });
   }
 }
 
-function admin(router: Router, getSocket: () => SocketServer) {
+function admin(router: Router) {
   router.use("/admin", requireAuth, asyncRoute(async (req: AuthRequest, _res: Response, next) => {
     const user = await User.findById(req.userId).select("role");
     if (user?.role !== "admin") throw new HttpError(403, "Administrator access is required.");
@@ -688,16 +668,12 @@ function admin(router: Router, getSocket: () => SocketServer) {
     }
 
     if (status === "approved") {
-      await notifyApprovedContent(review.targetType as ModerationTargetType, review.targetId, getSocket());
+      await notifyApprovedContent(review.targetType as ModerationTargetType, review.targetId);
     } else {
       const content = (await loadModeratedContent(review.targetType as ModerationTargetType, [review.targetId]))
         .get(review.targetId.toString());
       if (content?.mediaUrl) {
-        const mediaPath = new URL(content.mediaUrl, config.CLIENT_ORIGIN).pathname;
-        if (mediaPath.startsWith("/uploads/")) {
-          const file = path.resolve(mediaDirectory, path.basename(mediaPath));
-          if (path.dirname(file) === mediaDirectory) await fs.promises.rm(file, { force: true });
-        }
+        await deleteStoredMedia(content.mediaUrl);
       }
     }
     res.json({ review });
@@ -710,15 +686,15 @@ function admin(router: Router, getSocket: () => SocketServer) {
   }));
 }
 
-export function registerFeatures(app: Application, getSocket: () => SocketServer, origin: string) {
+export function registerFeatures(app: Application) {
   const router = Router();
-  uploads(router, origin, getSocket);
-  messaging(router, getSocket);
+  uploads(router);
+  messaging(router);
   privacyAndNotifications(router);
-  admin(router, getSocket);
+  admin(router);
   app.use("/api", router);
 }
 
-export async function createNotification(input: Parameters<typeof notify>[1], io: SocketServer) {
-  await notify(io, input);
+export async function createNotification(input: Parameters<typeof notify>[0]) {
+  await notify(input);
 }

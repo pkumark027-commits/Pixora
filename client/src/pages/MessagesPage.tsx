@@ -3,7 +3,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, errorMessage } from "../api";
 import { Avatar } from "../components/Avatar";
-import { connectSocket } from "../socket";
 import { useSession } from "../store";
 import type { Conversation, Message } from "../types";
 
@@ -14,13 +13,10 @@ export function MessagesPage() {
   const [active, setActive] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [text, setText] = useState("");
-  const [typing, setTyping] = useState(false);
-  const [peerOnline, setPeerOnline] = useState(false);
   const [error, setError] = useState("");
   const [statusMessage, setStatusMessage] = useState("");
   const [loading, setLoading] = useState(true);
   const endRef = useRef<HTMLDivElement>(null);
-  const typingTimer = useRef<number | null>(null);
 
   const loadConversations = useCallback(async () => {
     try {
@@ -36,18 +32,9 @@ export function MessagesPage() {
   useEffect(() => { void loadConversations(); }, [loadConversations]);
 
   useEffect(() => {
-    const socket = connectSocket();
-    if (!socket) return;
-    socket.on("conversation:updated", () => void loadConversations());
-    const presence = (payload: { userId: string; online: boolean }) => {
-      if (payload.userId === active?.peer.id) setPeerOnline(payload.online);
-    };
-    socket.on("presence:update", presence);
-    return () => {
-      socket.off("conversation:updated");
-      socket.off("presence:update", presence);
-    };
-  }, [active?.peer.id, loadConversations]);
+    const interval = window.setInterval(() => void loadConversations(), 10000);
+    return () => window.clearInterval(interval);
+  }, [loadConversations]);
 
   const openConversation = async (conversation: Conversation) => {
     setActive(conversation);
@@ -56,8 +43,6 @@ export function MessagesPage() {
     try {
       const { data } = await api.get(`/conversations/${conversation._id}/messages`);
       setMessages(data.messages);
-      const socket = connectSocket();
-      socket?.emit("conversation:join", conversation._id);
       await api.post(`/conversations/${conversation._id}/read`);
       setConversations((current) => current.map((item) => item._id === conversation._id ? { ...item, unreadCount: 0 } : item));
     } catch (reason) {
@@ -73,28 +58,28 @@ export function MessagesPage() {
 
   useEffect(() => {
     if (!active) return;
-    const socket = connectSocket();
-    if (!socket) return;
-    const receive = (message: Message) => {
-      setMessages((current) => current.some((item) => item._id === message._id) ? current : [...current, message]);
-      if (message.sender.id !== user.id) void api.post(`/conversations/${active._id}/read`);
-      void loadConversations();
+    let activeEffect = true;
+    const pollMessages = async () => {
+      try {
+        const { data } = await api.get(`/conversations/${active._id}/messages`);
+        if (!activeEffect) return;
+        setMessages((current) => current.length === data.messages.length && current.every((message, index) =>
+          message._id === data.messages[index]._id && message.readAt === data.messages[index].readAt
+        ) ? current : data.messages);
+        if (data.messages.some((message: Message) => message.sender.id !== user.id && !message.readAt)) {
+          await api.post(`/conversations/${active._id}/read`);
+        }
+        void loadConversations();
+      } catch (reason) {
+        if (activeEffect) setError(errorMessage(reason));
+      }
     };
-    const onTyping = (payload: { conversationId: string; userId: string }) => {
-      if (payload.conversationId !== active._id || payload.userId === user.id) return;
-      setTyping(true);
-      if (typingTimer.current) window.clearTimeout(typingTimer.current);
-      typingTimer.current = window.setTimeout(() => setTyping(false), 1600);
-    };
-    socket.on("message:new", receive);
-    socket.on("typing", onTyping);
+    const interval = window.setInterval(() => void pollMessages(), 5000);
     return () => {
-      socket.emit("conversation:leave", active._id);
-      socket.off("message:new", receive);
-      socket.off("typing", onTyping);
-      if (typingTimer.current) window.clearTimeout(typingTimer.current);
+      activeEffect = false;
+      window.clearInterval(interval);
     };
-  }, [active, loadConversations, user.id]);
+  }, [active?._id, loadConversations, user.id]);
 
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages, active]);
 
@@ -118,11 +103,6 @@ export function MessagesPage() {
     }
   };
 
-  const handleTyping = (value: string) => {
-    setText(value);
-    if (active) connectSocket()?.emit("typing", { conversationId: active._id });
-  };
-
   return (
     <div className="messages-page">
       <header className="messages-title"><span className="section-eyebrow">A NOTE BETWEEN FRIENDS</span><h1>Messages<span className="heading-period">.</span></h1><p>Message text is sent to OpenAI for harassment screening. Flagged messages are held for administrator review.</p></header>
@@ -138,16 +118,15 @@ export function MessagesPage() {
         </aside>
         <section className={`chat-panel${active ? " chat-panel-active" : ""}`}>
           {active ? <>
-            <header className="chat-header"><button className="mobile-back" onClick={() => setActive(null)} aria-label="Back"><ArrowLeft size={18} /></button><Avatar user={active.peer} size="sm" /><div><strong>{active.peer.name}</strong><span>@{active.peer.username}</span></div><span className={`chat-presence${peerOnline ? " peer-online" : ""}`}>{peerOnline ? "Online now" : "Messages"}</span></header>
+            <header className="chat-header"><button className="mobile-back" onClick={() => setActive(null)} aria-label="Back"><ArrowLeft size={18} /></button><Avatar user={active.peer} size="sm" /><div><strong>{active.peer.name}</strong><span>@{active.peer.username}</span></div><span className="chat-presence">Messages</span></header>
             <div className="chat-history">
               <div className="chat-profile-intro"><Avatar user={active.peer} size="lg" /><strong>{active.peer.name}</strong><span>@{active.peer.username}</span><small>You’re at the beginning of this conversation.</small></div>
               {messages.map((message) => <div key={message._id} className={`message-bubble${message.sender.id === user.id ? " message-own" : ""}`}><p>{message.text}</p><time>{new Date(message.createdAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}{message.sender.id === user.id && message.readAt && <CheckCheck size={12} />}</time></div>)}
-              {typing && <span className="typing-indicator">{active.peer.name.split(" ")[0]} is typing…</span>}
               <div ref={endRef} />
             </div>
             {error && <p className="chat-error" role="alert">{error}</p>}
             {statusMessage && <p className="inline-message" role="status">{statusMessage}</p>}
-            <form className="message-compose" onSubmit={send}><input value={text} onChange={(event) => handleTyping(event.target.value)} placeholder="Write something kind…" maxLength={4000} aria-label="Write a message" /><button className="send-message" type="submit" disabled={!text.trim()} aria-label="Send message"><Send size={17} /></button></form>
+            <form className="message-compose" onSubmit={send}><input value={text} onChange={(event) => setText(event.target.value)} placeholder="Write something kind…" maxLength={4000} aria-label="Write a message" /><button className="send-message" type="submit" disabled={!text.trim()} aria-label="Send message"><Send size={17} /></button></form>
           </> : <div className="chat-placeholder"><span><MessageCircle size={27} /></span><h2>Make the first hello.</h2><p>Pick a conversation to share a note, a thought, or just a little good news.</p></div>}
         </section>
       </div>

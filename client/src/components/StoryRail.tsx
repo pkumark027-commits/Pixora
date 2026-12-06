@@ -1,6 +1,7 @@
 import { Plus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "../api";
+import { uploadMedia } from "../mediaUpload";
 import { Avatar } from "./Avatar";
 import { useSession } from "../store";
 import type { Story } from "../types";
@@ -29,13 +30,19 @@ export function StoryRail() {
       setError("Story media must be 150 MB or smaller.");
       return;
     }
-    const body = new FormData();
-    body.append("media", file);
     setUploading(true);
     setError("");
     setStatusMessage("");
     try {
-      const { data } = await api.post("/stories", body);
+      let data;
+      if (import.meta.env.PROD) {
+        const mediaUrl = await uploadMedia(file, "story");
+        ({ data } = await api.post("/stories", { mediaUrl }));
+      } else {
+        const body = new FormData();
+        body.append("media", file);
+        ({ data } = await api.post("/stories", body));
+      }
       if (data.pendingReview) {
         setStatusMessage("Your story is held for administrator review.");
       } else {
