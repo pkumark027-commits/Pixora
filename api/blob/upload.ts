@@ -1,6 +1,5 @@
 import { handleUpload, type HandleUploadBody } from "@vercel/blob/client";
 import jwt from "jsonwebtoken";
-import { config } from "../../server/src/config.js";
 import type { MediaPurpose } from "../../server/src/media.js";
 
 const rules: Record<MediaPurpose, { types: string[]; maxSize: number }> = {
@@ -23,6 +22,7 @@ function errorMessage(error: unknown) {
 
 export default async function handler(request: Request) {
   try {
+    const { config } = await import("../../server/src/config.js");
     const body = await request.json() as HandleUploadBody;
     const response = await handleUpload({
       body,
@@ -60,6 +60,13 @@ export default async function handler(request: Request) {
 
     return Response.json(response);
   } catch (error) {
+    if (error instanceof Error && error.name === "ZodError") {
+      console.error("Pixora API environment configuration is incomplete.");
+      return Response.json(
+        { error: "Pixora's API is not configured. Add the required environment variables in Vercel." },
+        { status: 503 }
+      );
+    }
     return Response.json({ error: errorMessage(error) }, { status: 400 });
   }
 }
